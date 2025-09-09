@@ -1,10 +1,8 @@
 const WebSocket = require("ws");
 
-// Create WebSocket server
 const wss = new WebSocket.Server({ port: 8080 });
 console.log("WebSocket server started on ws://localhost:8080");
 
-// Global stats
 let appInstallCount = 0;
 let compressionCount = 0;
 
@@ -41,7 +39,7 @@ wss.on("connection", (ws, req) => {
         return;
       }
 
-      // Register new client if needed
+      // Register new client
       if (!clients.has(data.clientId)) {
         clients.set(data.clientId, {
           ws,
@@ -120,10 +118,9 @@ wss.on("connection", (ws, req) => {
   });
 
   ws.on("close", () => {
-    // Optional: Remove client from map to free memory
     for (const [id, clientData] of clients.entries()) {
       if (clientData.ws === ws) {
-        clients.delete(id);
+        // clients.delete(id);
         break;
       }
     }
