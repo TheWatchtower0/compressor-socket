@@ -1,24 +1,26 @@
 const WebSocket = require("ws");
+const url = require("url");
 
 const wss = new WebSocket.Server({ port: 8080 });
 console.log("WebSocket server started on ws://localhost:8080");
 
-let appInstallCount = 0;
-let compressionCount = 0;
+const BACKEND_URL = "https://videocompressor.thewatchtower.ae/";
 
 const clients = new Map();
 
-function broadcastStats() {
+function broadcastStats(
+  appInstallCount,
+  compressionCount,
+  personalCompressions
+) {
   for (const [clientId, clientData] of clients.entries()) {
     if (clientData.ws.readyState === WebSocket.OPEN) {
       const stats = {
         type: "statsUpdate",
         clientId,
-        personalAppInstalls: clientData.appInstallCount,
-        personalCompressions: clientData.compressionCount,
+        personalCompressions: personalCompressions,
         globalAppInstalls: appInstallCount,
         globalCompressions: compressionCount,
-        totalClients: clients.size,
         timestamp: new Date().toISOString(),
       };
       clientData.ws.send(JSON.stringify(stats));
@@ -27,106 +29,98 @@ function broadcastStats() {
 }
 
 wss.on("connection", (ws, req) => {
-  const clientIp = req.socket.remoteAddress;
-  console.log(`New client connected from ${clientIp}`);
+  const { client_id, user_id } = url.parse(req.url, true).query;
+  ws.client_id = client_id;
+  ws.user_id = user_id;
 
-  ws.on("message", (message) => {
+  clients.set(client_id, {
+    ws: ws,
+    user_id: user_id,
+  });
+
+  ws.on("message", async (message) => {
+    const client_id = ws.client_id;
+    const user_id = ws.user_id;
+    const data = JSON.parse(message);
     try {
-      const data = JSON.parse(message);
-      console.log("Received:", data);
-
-      if (!data.clientId) {
-        return;
-      }
-
-      // Register new client
-      if (!clients.has(data.clientId)) {
-        clients.set(data.clientId, {
-          ws,
-          appInstallCount: 0,
-          compressionCount: 0,
-        });
-      }
-
-      const clientData = clients.get(data.clientId);
-
       switch (data.type) {
-        case "hello":
-          ws.send(
-            JSON.stringify({
-              type: "welcome",
-              clientId: data.clientId,
-              message: "Connected with persistent ID",
-              timestamp: new Date().toISOString(),
-            })
-          );
-          broadcastStats();
-          break;
-
         case "appInstallSuccess":
-          clientData.appInstallCount++;
-          appInstallCount++;
-          broadcastStats(); // real-time update
+          try {
+            const response = await fetch(`${BACKEND_URL}/api/log/app-install`, {
+              method: "PUT",
+              headers: {
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ client_id, user_id }),
+            });
+
+            const data = await response.json();
+
+            broadcastStats(
+              data.appInstallCount,
+              data.compressionCount,
+              data.personalCompressions
+            );
+          } catch (error) {
+            console.error(error, "appInstallSuccess");
+          }
           break;
 
         case "compressionSuccess":
           {
-            const files = data.filesCompressed || 1;
-            clientData.compressionCount += files;
-            compressionCount += files;
+            try {
+              const response = await fetch(
+                `${BACKEND_URL}/api/log/compression`,
+                {
+                  method: "PUT",
+                  headers: {
+                    "content-type": "application/json",
+                  },
+                  body: JSON.stringify({ ...data, client_id, user_id }),
+                }
+              );
 
-            // Notify client if limit reached
-            if (clientData.compressionCount >= 5) {
-              if (ws.readyState === WebSocket.OPEN) {
-                ws.send(
-                  JSON.stringify({
-                    type: "compressionLimitReached",
-                    message:
-                      "You have reached the free limit of 5 compressions",
-                    clientId: data.clientId,
-                    compressionCount: clientData.compressionCount,
-                    timestamp: new Date().toISOString(),
-                  })
-                );
-              }
+              const responseData = await response.json();
+
+              broadcastStats(
+                responseData.appInstallCount,
+                responseData.compressionCount,
+                responseData.personalCompressions
+              );
+            } catch (e) {
+              console.error("Error in compressionSuccess:", e);
             }
-
-            broadcastStats(); // real-time update
           }
           break;
 
         case "getStats":
           if (ws.readyState === WebSocket.OPEN) {
+            const response = await fetch(
+              `${BACKEND_URL}/api/stats?userId=${user_id}`
+            );
+
+            const { data: responseData } = await response.json();
+
             const stats = {
               type: "statsUpdate",
-              clientId: data.clientId,
-              personalAppInstalls: clientData.appInstallCount,
-              personalCompressions: clientData.compressionCount,
-              globalAppInstalls: appInstallCount,
-              globalCompressions: compressionCount,
-              totalClients: clients.size,
+              client_id: ws.client_id,
+              globalAppInstalls: responseData.appInstalls,
+              globalCompressions: responseData.videosCompressed,
+              personalCompressions: responseData.clientCompressions || 0,
               timestamp: new Date().toISOString(),
             };
             ws.send(JSON.stringify(stats));
           }
-          break;
-
-        default:
           break;
       }
     } catch (error) {}
   });
 
   ws.on("close", () => {
-    for (const [id, clientData] of clients.entries()) {
-      if (clientData.ws === ws) {
-        // clients.delete(id);
-        break;
-      }
-    }
+    clients.delete(client_id);
   });
 
   ws.on("error", (error) => {
-    console.error("WebSocket error:", error);
+    clients.delete(client_id);
   });
 });
