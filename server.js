@@ -1,7 +1,7 @@
 const WebSocket = require("ws");
 const url = require("url");
 
-const wss = new WebSocket.Server({ port: 8080 });
+const wss = new WebSocket.Server({ port: process.env.PORT || 8080 });
 console.log("WebSocket server started on ws://localhost:8080");
 
 const BACKEND_URL = "https://videocompressor.thewatchtower.ae/";
